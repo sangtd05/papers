@@ -266,10 +266,10 @@ import {
 import DocDetails from './DocDetails.vue'
 import { apiError, usePapersApi } from './api'
 import {
-  ACCEPT_ATTR, mimeForFilename, PAPERS_FOLDER, pathForKey, getPersonalSpace,
-  isSupportedDocument, readDocBytes, uploadPaperFile
+  ACCEPT_ATTR, mimeForFilename, PAPERS_FOLDER, papersKey, pathForKey, ensurePapersFolder, getPersonalSpace,
+  isSupportedDocument, readDocBytes, scanPaperFiles, uploadPaperFile
 } from './files'
-import type { DocFileInfo, PaperDocument } from './types'
+import type { DocFileInfo, DocInput, PaperDocument } from './types'
 
 type FacetKey = 'type' | 'correspondent' | 'tag' | 'year'
 const clientService = useClientService()
@@ -291,6 +291,10 @@ const viewMode = ref<'grid' | 'list'>('grid')
 const shelf = ref<'all' | 'processing' | 'failed'>('all')
 const filters = reactive<Record<FacetKey, string>>({ type: '', correspondent: '', tag: '', year: '' })
 const PAGE_SIZE = 24
+const INITIAL_SCAN_KEY = 'papers.initialScanDone'
+const LAST_SCAN_KEY = 'papers.lastScanAt'
+const SCAN_INTERVAL_MS = 24 * 60 * 60 * 1000
+let scanRunning = false
 const page = ref(1)
 const openGroups = reactive<Record<FacetKey, boolean>>({ type: false, correspondent: false, tag: false, year: false })
 const sidebarOpen = ref(false)
@@ -602,6 +606,16 @@ watch(query, (value) => {
   }, 350)
 })
 
+async function syncLibrary(): Promise<PaperDocument[]> {
+  if (!space.value) return []
+  await ensurePapersFolder(space.value, clientService)
+  const files = await scanPaperFiles(space.value, clientService)
+  filesByKey.value = new Map(files.map((f) => [f.key, f]))
+  const docs = await api.sync(files.map((f) => ({ key: f.key, filename: f.name, mime: f.mime, size: f.size, mtime: f.mtime })))
+  adoptDocs(docs)
+  return docs
+}
+
 async function reloadDocuments(report = false): Promise<boolean> {
   try {
     const docs = await api.list('')
@@ -619,10 +633,15 @@ async function refreshAll() {
   loading.value = true
   error.value = ''
   try {
-    await reloadDocuments(true)
+    const loaded = await reloadDocuments(true)
+    if (loaded && !allDocs.value.length && !initialScanDone()) {
+      await syncLibrary()
+      markScanDone()
+    }
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
+    if (dailyScanDue()) void runDailyScan()
   } catch (e) {
     loading.value = false
     error.value = apiError(e)
@@ -634,8 +653,8 @@ async function scanLibrary() {
   loading.value = true
   error.value = ''
   try {
-    const docs = await api.scan()
-    adoptDocs(docs)
+    await syncLibrary()
+    markScanDone()
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
@@ -645,13 +664,70 @@ async function scanLibrary() {
   }
 }
 
+function markScanDone(): void {
+  try {
+    localStorage.setItem(INITIAL_SCAN_KEY, '1')
+    localStorage.setItem(LAST_SCAN_KEY, String(Date.now()))
+  } catch {
+  }
+}
+
+function dailyScanDue(): boolean {
+  try {
+    const raw = localStorage.getItem(LAST_SCAN_KEY)
+    if (!raw) {
+      localStorage.setItem(LAST_SCAN_KEY, String(Date.now()))
+      return false
+    }
+    const last = Number(raw)
+    return Number.isFinite(last) && Date.now() - last >= SCAN_INTERVAL_MS
+  } catch {
+    return false
+  }
+}
+
+async function runDailyScan(): Promise<void> {
+  if (scanRunning || !space.value) return
+  scanRunning = true
+  try {
+    await syncLibrary()
+    markScanDone()
+    if (query.value.trim()) await runSearch()
+    void tick()
+  } catch {
+  } finally {
+    scanRunning = false
+  }
+}
+
+function initialScanDone(): boolean {
+  try {
+    return localStorage.getItem(INITIAL_SCAN_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+
 async function tick() {
   if (tickBusy || !space.value) return
+  if (dailyScanDue()) void runDailyScan()
   tickBusy = true
   try {
-    if (allDocs.value.some((d) => d.ocr_status === 'pending' || d.ocr_status === 'processing')) {
-      await reloadDocuments()
+    const pending = allDocs.value.find((d) => d.ocr_status === 'pending' && !skippedKeys.has(d.key) && filesByKey.value.has(d.key))
+    if (pending) {
+      const info = filesByKey.value.get(pending.key)!
+      try {
+        const bytes = await readDocBytes(space.value, info.path, clientService)
+        await api.process(pending.key, bytes, info.mime)
+        await reloadDocuments()
+      } catch (e) {
+        skippedKeys.add(pending.key)
+        const idx = allDocs.value.findIndex((d) => d.id === pending.id)
+        if (idx >= 0) allDocs.value[idx] = { ...allDocs.value[idx], ocr_status: 'error', ocr_error: apiError(e) }
+      }
+      return
     }
+    if (allDocs.value.some((d) => d.ocr_status === 'processing')) await reloadDocuments()
   } finally {
     tickBusy = false
   }
@@ -696,12 +772,20 @@ async function uploadFiles(inputFiles: File[]) {
   uploading.value = true
   error.value = ''
   try {
+    const synced: DocInput[] = []
     for (const file of supported) {
       uploadName.value = file.name
       const bytes = await file.arrayBuffer()
-      await uploadPaperFile(space.value, file.name, bytes, clientService)
+      const path = await uploadPaperFile(space.value, file.name, bytes, clientService)
+      const name = path.split('/').pop() || file.name
+      const key = papersKey(space.value, path)
+      const mtime = Math.floor(Date.now() / 1000)
+      synced.push({ key, filename: name, mime: mimeForFilename(name), size: bytes.byteLength, mtime })
+      filesByKey.value = new Map(filesByKey.value).set(key, {
+        key, path, name, size: bytes.byteLength, mtime, mime: mimeForFilename(name)
+      })
     }
-    const docs = await api.scan()
+    const docs = await api.sync(synced)
     adoptDocs(docs)
     void tick()
   } catch (e) {
@@ -724,9 +808,11 @@ function onDocUpdated(doc: PaperDocument) {
 
 async function reprocessDoc(doc: PaperDocument) {
   if (!space.value) return
+  const info = filesByKey.value.get(doc.key) || docFileInfo(doc)
   try {
     skippedKeys.delete(doc.key)
-    await api.reprocess(doc.id)
+    const bytes = await readDocBytes(space.value, info.path, clientService)
+    await api.process(doc.key, bytes, info.mime)
     const idx = allDocs.value.findIndex((d) => d.id === doc.id)
     if (idx >= 0) allDocs.value[idx] = { ...allDocs.value[idx], ocr_status: 'processing', ocr_error: '' }
     void tick()

@@ -310,13 +310,6 @@ func (s *Store) GetDocByKey(key string, full bool) (Document, error) {
 	return d, err
 }
 
-func docPath(key string) string {
-	if i := strings.Index(key, ":"); i >= 0 {
-		return key[i+1:]
-	}
-	return key
-}
-
 func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 	s.mu.Lock()
 	tx, err := s.db.Begin()
@@ -334,7 +327,6 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 		mtime int64
 	}
 	existing := map[string]state{}
-	byPath := map[string]string{}
 	rows, err := tx.Query(`select doc_key, size_bytes, mtime from documents`)
 	if err != nil {
 		return fail(err)
@@ -347,7 +339,6 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 			return fail(err)
 		}
 		existing[k] = st
-		byPath[docPath(k)] = k
 	}
 	rows.Close()
 	wanted := map[string]struct{}{}
@@ -358,9 +349,6 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 		}
 		if len(wanted) >= 5000 {
 			break
-		}
-		if alt, ok := byPath[docPath(key)]; ok {
-			key = alt
 		}
 		if _, dup := wanted[key]; dup {
 			continue

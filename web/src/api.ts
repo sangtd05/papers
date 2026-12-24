@@ -34,13 +34,6 @@ export function usePapersApi() {
         params: { key },
         headers: { 'Content-Type': mime || 'application/octet-stream' }
       })
-    },
-    scan: async (): Promise<PaperDocument[]> => {
-      const res = await http.post<DocumentsResponse>(`${base}/scan`)
-      return res.data.documents || []
-    },
-    reprocess: async (id: number): Promise<void> => {
-      await http.post(`${base}/documents/${id}/reprocess`)
     }
   }
 }
