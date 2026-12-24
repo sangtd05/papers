@@ -36,7 +36,8 @@ export default defineWebApplication({
           label: () => appInfo.name,
           color: appInfo.color,
           icon: appInfo.icon,
-          path: urlJoin(appId)
+          path: urlJoin(appId),
+          priority: 15
         }
       ]
       return [...menuItems]
