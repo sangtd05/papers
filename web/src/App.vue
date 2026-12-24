@@ -208,9 +208,9 @@
               </article>
             </div>
 
-            <div v-if="totalPages > 1" class="pp-pagination">
+            <div v-if="visibleDocs.length" class="pp-pagination">
               <button class="pp-btn" :disabled="page === 1" @click="page--">Previous</button>
-              <span>Page {{ page }} / {{ totalPages }} · {{ visibleDocs.length }} documents</span>
+              <span>Page {{ page }} / {{ totalPages }} · {{ pageStart }}–{{ pageEnd }} of {{ visibleDocs.length }} documents</span>
               <button class="pp-btn" :disabled="page === totalPages" @click="page++">Next</button>
             </div>
           </template>
@@ -290,7 +290,7 @@ const sortMode = ref('recent')
 const viewMode = ref<'grid' | 'list'>('grid')
 const shelf = ref<'all' | 'processing' | 'failed'>('all')
 const filters = reactive<Record<FacetKey, string>>({ type: '', correspondent: '', tag: '', year: '' })
-const PAGE_SIZE = 60
+const PAGE_SIZE = 24
 const page = ref(1)
 const openGroups = reactive<Record<FacetKey, boolean>>({ type: false, correspondent: false, tag: false, year: false })
 const sidebarOpen = ref(false)
@@ -401,6 +401,8 @@ const pagedDocs = computed(() => {
   const start = (current - 1) * PAGE_SIZE
   return visibleDocs.value.slice(start, start + PAGE_SIZE)
 })
+const pageStart = computed(() => (visibleDocs.value.length ? (Math.min(page.value, totalPages.value) - 1) * PAGE_SIZE + 1 : 0))
+const pageEnd = computed(() => Math.min(visibleDocs.value.length, Math.min(page.value, totalPages.value) * PAGE_SIZE))
 
 watch(totalPages, (count) => {
   if (page.value > count) page.value = count
