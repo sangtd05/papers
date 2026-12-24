@@ -70,7 +70,7 @@
           <button class="pp-btn primary wide" :disabled="uploading" @click="pickFiles">
             <Upload :size="16" /> Upload documents
           </button>
-          <button class="pp-btn wide" :disabled="loading || uploading" @click="refreshAll">
+          <button class="pp-btn wide" :disabled="loading || uploading" @click="scanLibrary">
             <RefreshCw :size="16" :class="{ spin: loading }" /> Scan library
           </button>
         </div>
@@ -628,7 +628,21 @@ async function refreshAll() {
   error.value = ''
   try {
     await reloadDocuments()
-    if (allDocs.value.length) loading.value = false
+    if (!allDocs.value.length) await syncLibrary()
+    if (query.value.trim()) await runSearch()
+    loading.value = false
+    void tick()
+  } catch (e) {
+    loading.value = false
+    error.value = apiError(e)
+  }
+}
+
+async function scanLibrary() {
+  if (!space.value) return
+  loading.value = true
+  error.value = ''
+  try {
     await syncLibrary()
     if (query.value.trim()) await runSearch()
     loading.value = false
@@ -713,7 +727,7 @@ async function uploadFiles(inputFiles: File[]) {
     uploading.value = false
     uploadName.value = ''
     try {
-      await refreshAll()
+      await scanLibrary()
     } catch (e) {
       error.value = apiError(e)
     }
@@ -732,7 +746,11 @@ function onDocUpdated(doc: PaperDocument) {
 
 async function reprocessDoc(doc: PaperDocument) {
   if (!space.value) return
-  const info = filesByKey.value.get(doc.key)
+  let info = filesByKey.value.get(doc.key)
+  if (!info) {
+    await syncLibrary()
+    info = filesByKey.value.get(doc.key)
+  }
   if (!info) {
     error.value = 'File not found in /Papers. Run Scan library first.'
     return
