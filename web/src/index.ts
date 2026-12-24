@@ -17,8 +17,8 @@ export default defineWebApplication({
     const appInfo = {
       id: appId,
       name: 'Papers',
-      icon: 'folder',
-      color: 'var(--oc-role-secondary)'
+      icon: 'file-text',
+      color: '#A9553B'
     }
     const routes: RouteRecordRaw[] = [
       {
