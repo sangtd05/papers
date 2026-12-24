@@ -219,7 +219,7 @@ async function loadFull() {
     full.value = detail
     if (detail.has_thumb) {
       try {
-        const blob = await api.thumb(detail.id)
+        const blob = await api.thumb(detail.id, detail.updated_at)
         if (thumbUrl.value) URL.revokeObjectURL(thumbUrl.value)
         thumbUrl.value = URL.createObjectURL(blob)
       } catch {

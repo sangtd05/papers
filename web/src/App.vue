@@ -297,6 +297,7 @@ const sidebarOpen = ref(false)
 const sidebarWidth = ref(readSidebarWidth())
 const resizingSidebar = ref(false)
 const thumbUrls = ref<Record<number, string>>({})
+const thumbVersions: Record<number, number> = {}
 const selectedId = ref<number | null>(null)
 const viewer = reactive<{ open: boolean; doc: PaperDocument | null; url: string; mime: string; loading: boolean; error: string }>({
   open: false, doc: null, url: '', mime: '', loading: false, error: ''
@@ -532,15 +533,16 @@ function clearFilters() {
 }
 
 async function loadThumb(doc: PaperDocument) {
-  if (!doc.has_thumb || thumbUrls.value[doc.id] || thumbInFlight.has(doc.id)) return
+  const version = doc.updated_at
+  if (!doc.has_thumb || (thumbUrls.value[doc.id] && thumbVersions[doc.id] === version) || thumbInFlight.has(doc.id)) return
   thumbInFlight.add(doc.id)
   try {
-    const blob = await api.thumb(doc.id)
+    const blob = await api.thumb(doc.id, version)
+    thumbVersions[doc.id] = version
     const old = thumbUrls.value[doc.id]
     if (old) URL.revokeObjectURL(old)
     thumbUrls.value = { ...thumbUrls.value, [doc.id]: URL.createObjectURL(blob) }
   } catch {
-    // thumbnail can be missing
   } finally {
     thumbInFlight.delete(doc.id)
   }
@@ -554,6 +556,7 @@ function adoptDocs(next: PaperDocument[]) {
       URL.revokeObjectURL(url)
       const map = { ...thumbUrls.value }
       delete map[Number(id)]
+      delete thumbVersions[Number(id)]
       thumbUrls.value = map
     }
   }

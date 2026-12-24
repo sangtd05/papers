@@ -22,8 +22,11 @@ export function usePapersApi() {
       const res = await http.put<DocumentResponse>(`${base}/documents/${id}`, patch)
       return res.data.document
     },
-    thumb: async (id: number): Promise<Blob> => {
-      const res = await http.get<Blob>(`${base}/documents/${id}/thumb`, { responseType: 'blob' })
+    thumb: async (id: number, version?: number): Promise<Blob> => {
+      const res = await http.get<Blob>(`${base}/documents/${id}/thumb`, {
+        params: version ? { v: version } : {},
+        responseType: 'blob'
+      })
       return res.data
     },
     process: async (key: string, bytes: ArrayBuffer, mime: string): Promise<void> => {
