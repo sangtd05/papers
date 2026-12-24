@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -16,12 +17,14 @@ import (
 )
 
 type Server struct {
-	Addr      string
-	Base      string
-	Multi     *store.Multi
-	OCR       *ocr.Extractor
-	MaxUpload int64
-	sem       chan struct{}
+	Addr         string
+	Base         string
+	Multi        *store.Multi
+	OCR          *ocr.Extractor
+	MaxUpload    int64
+	FilesRoot    string
+	ScanInterval time.Duration
+	sem          chan struct{}
 }
 
 func New(addr, base string, multi *store.Multi, extractor *ocr.Extractor, maxUpload int64) *Server {
@@ -29,23 +32,32 @@ func New(addr, base string, multi *store.Multi, extractor *ocr.Extractor, maxUpl
 		maxUpload = 100 << 20
 	}
 	return &Server{
-		Addr:      addr,
-		Base:      base,
-		Multi:     multi,
-		OCR:       extractor,
-		MaxUpload: maxUpload,
-		sem:       make(chan struct{}, 2),
+		Addr:         addr,
+		Base:         base,
+		Multi:        multi,
+		OCR:          extractor,
+		MaxUpload:    maxUpload,
+		ScanInterval: 24 * time.Hour,
+		sem:          make(chan struct{}, 2),
 	}
 }
 
 type storeContextKey struct{}
+type userContextKey struct{}
 
 func (s *Server) attachStore(r *http.Request, userKey string) (*http.Request, error) {
 	st, err := s.Multi.ForUser(userKey)
 	if err != nil {
 		return nil, err
 	}
-	return r.WithContext(context.WithValue(r.Context(), storeContextKey{}, st)), nil
+	ctx := context.WithValue(r.Context(), storeContextKey{}, st)
+	ctx = context.WithValue(ctx, userContextKey{}, userKey)
+	return r.WithContext(ctx), nil
+}
+
+func requestUser(r *http.Request) string {
+	v, _ := r.Context().Value(userContextKey{}).(string)
+	return v
 }
 
 func (s *Server) store(r *http.Request) *store.Store {
@@ -81,6 +93,9 @@ func readJSON(r *http.Request, dst any) error {
 }
 
 func (s *Server) Start() error {
+	if s.FilesRoot != "" {
+		go s.scanLoop()
+	}
 	log.Printf("papers backend listening on %s", s.Addr)
 	return http.ListenAndServe(s.Addr, s.Handler())
 }
@@ -110,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/documents/process", wrapUser(s.handleProcess))
 	mux.HandleFunc("/api/documents/{id}", wrapUser(s.handleDocument))
 	mux.HandleFunc("/api/documents/{id}/thumb", wrapUser(s.handleThumb))
+	mux.HandleFunc("/api/documents/{id}/reprocess", wrapUser(s.handleReprocess))
+	mux.HandleFunc("/api/scan", wrapUser(s.handleScan))
 	mux.HandleFunc("/api/sync", wrapUser(s.handleSync))
 
 	base := strings.TrimRight(s.Base, "/")
@@ -242,6 +259,44 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+func (s *Server) startOCR(st *store.Store, key, filename, mime string, data []byte) (store.Document, bool, error) {
+	current, started, err := st.MarkProcessing(key)
+	if err != nil || (!started && current.OCRStatus == "processing") {
+		return current, started, err
+	}
+	if filename == "" {
+		filename = current.Filename
+	}
+	if mime == "" {
+		mime = strings.TrimSpace(current.Mime)
+	}
+	go func() {
+		s.sem <- struct{}{}
+		defer func() { <-s.sem }()
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+		defer cancel()
+		result, err := s.OCR.Process(ctx, filename, mime, data)
+		if err != nil {
+			log.Printf("ocr failed for %s: %s", filename, err)
+			_ = st.SetOCRFailure(key, err.Error())
+			return
+		}
+		err = st.SetOCRResult(key, store.OCRUpdate{
+			Text:          result.Text,
+			Pages:         result.Pages,
+			Thumb:         result.Thumb,
+			ThumbMime:     result.ThumbMime,
+			SuggestedType: result.SuggestedType,
+			SuggestedDate: result.SuggestedDate,
+		})
+		if err != nil {
+			log.Printf("save ocr result failed for %s: %s", filename, err)
+			_ = st.SetOCRFailure(key, err.Error())
+		}
+	}()
+	return current, started, nil
+}
+
 func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -273,45 +328,78 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "empty file")
 		return
 	}
-	current, started, err := st.MarkProcessing(key)
+	current, started, err := s.startOCR(st, key, "", strings.TrimSpace(r.Header.Get("Content-Type")), data)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !started {
-		if current.OCRStatus == "processing" {
-			writeJSON(w, http.StatusAccepted, map[string]any{"status": "processing", "key": key})
-			return
-		}
+	if !started && current.OCRStatus == "processing" {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "processing", "key": key})
+		return
 	}
-	mime := strings.TrimSpace(current.Mime)
-	if mime == "" {
-		mime = strings.TrimSpace(r.Header.Get("Content-Type"))
-	}
-	filename := current.Filename
-	go func() {
-		s.sem <- struct{}{}
-		defer func() { <-s.sem }()
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-		defer cancel()
-		result, err := s.OCR.Process(ctx, filename, mime, data)
-		if err != nil {
-			log.Printf("ocr failed for %s: %s", filename, err)
-			_ = st.SetOCRFailure(key, err.Error())
-			return
-		}
-		err = st.SetOCRResult(key, store.OCRUpdate{
-			Text:          result.Text,
-			Pages:         result.Pages,
-			Thumb:         result.Thumb,
-			ThumbMime:     result.ThumbMime,
-			SuggestedType: result.SuggestedType,
-			SuggestedDate: result.SuggestedDate,
-		})
-		if err != nil {
-			log.Printf("save ocr result failed for %s: %s", filename, err)
-			_ = st.SetOCRFailure(key, err.Error())
-		}
-	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "processing", "key": key})
+}
+
+func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.FilesRoot == "" {
+		docs, err := s.store(r).ListDocs("")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"documents": docs})
+		return
+	}
+	docs, err := s.scanUser(requestUser(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"documents": docs})
+}
+
+func (s *Server) handleReprocess(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid document id")
+		return
+	}
+	if s.FilesRoot == "" {
+		writeError(w, http.StatusBadRequest, "files root not configured")
+		return
+	}
+	st := s.store(r)
+	doc, err := st.GetDoc(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	localPath, err := s.localPath(requestUser(r), doc.Key)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "document file not found")
+		return
+	}
+	_, _, err = s.startOCR(st, doc.Key, doc.Filename, doc.Mime, data)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "processing", "id": id})
 }

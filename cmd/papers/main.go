@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sangtd05/papers/internal/ocr"
 	"github.com/sangtd05/papers/internal/server"
@@ -66,6 +67,12 @@ func main() {
 	}
 	defer multi.Close()
 	srv := server.New(strings.TrimSpace(addr), strings.TrimRight(base, "/"), multi, extractor, int64(maxUploadMB)<<20)
+	srv.FilesRoot = strings.TrimSpace(opt("PAPERS_FILES_ROOT", ""))
+	if raw := strings.TrimSpace(opt("PAPERS_SCAN_INTERVAL", "")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			srv.ScanInterval = d
+		}
+	}
 	if err := srv.Start(); err != nil {
 		log.Fatal(err)
 	}
