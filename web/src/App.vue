@@ -266,10 +266,10 @@ import {
 import DocDetails from './DocDetails.vue'
 import { apiError, usePapersApi } from './api'
 import {
-  ACCEPT_ATTR, ensurePapersFolder, getPersonalSpace, isSupportedDocument,
-  readDocBytes, scanPaperFiles, uploadPaperFile
+  ACCEPT_ATTR, mimeForFilename, PAPERS_FOLDER, papersKey, pathForKey, ensurePapersFolder, getPersonalSpace,
+  isSupportedDocument, readDocBytes, scanPaperFiles, uploadPaperFile
 } from './files'
-import type { DocFileInfo, PaperDocument } from './types'
+import type { DocFileInfo, DocInput, PaperDocument } from './types'
 
 type FacetKey = 'type' | 'correspondent' | 'tag' | 'year'
 const clientService = useClientService()
@@ -291,6 +291,7 @@ const viewMode = ref<'grid' | 'list'>('grid')
 const shelf = ref<'all' | 'processing' | 'failed'>('all')
 const filters = reactive<Record<FacetKey, string>>({ type: '', correspondent: '', tag: '', year: '' })
 const PAGE_SIZE = 24
+const INITIAL_SCAN_KEY = 'papers.initialScanDone'
 const page = ref(1)
 const openGroups = reactive<Record<FacetKey, boolean>>({ type: false, correspondent: false, tag: false, year: false })
 const sidebarOpen = ref(false)
@@ -612,13 +613,15 @@ async function syncLibrary(): Promise<PaperDocument[]> {
   return docs
 }
 
-async function reloadDocuments() {
+async function reloadDocuments(report = false): Promise<boolean> {
   try {
     const docs = await api.list('')
     adoptDocs(docs)
     if (query.value.trim()) await runSearch()
-  } catch {
-    // silent background refresh
+    return true
+  } catch (e) {
+    if (report) error.value = apiError(e)
+    return false
   }
 }
 
@@ -627,8 +630,8 @@ async function refreshAll() {
   loading.value = true
   error.value = ''
   try {
-    await reloadDocuments()
-    if (!allDocs.value.length) await syncLibrary()
+    const loaded = await reloadDocuments(true)
+    if (loaded && !allDocs.value.length && !initialScanDone()) await syncLibrary()
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
@@ -644,12 +647,21 @@ async function scanLibrary() {
   error.value = ''
   try {
     await syncLibrary()
+    localStorage.setItem(INITIAL_SCAN_KEY, '1')
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
   } catch (e) {
     loading.value = false
     error.value = apiError(e)
+  }
+}
+
+function initialScanDone(): boolean {
+  try {
+    return localStorage.getItem(INITIAL_SCAN_KEY) === '1'
+  } catch {
+    return true
   }
 }
 
@@ -716,21 +728,27 @@ async function uploadFiles(inputFiles: File[]) {
   uploading.value = true
   error.value = ''
   try {
+    const synced: DocInput[] = []
     for (const file of supported) {
       uploadName.value = file.name
       const bytes = await file.arrayBuffer()
-      await uploadPaperFile(space.value, file.name, bytes, clientService)
+      const path = await uploadPaperFile(space.value, file.name, bytes, clientService)
+      const name = path.split('/').pop() || file.name
+      const key = papersKey(space.value, path)
+      const mtime = Math.floor(Date.now() / 1000)
+      synced.push({ key, filename: name, mime: mimeForFilename(name), size: bytes.byteLength, mtime })
+      filesByKey.value = new Map(filesByKey.value).set(key, {
+        key, path, name, size: bytes.byteLength, mtime, mime: mimeForFilename(name)
+      })
     }
+    const docs = await api.sync(synced)
+    adoptDocs(docs)
+    void tick()
   } catch (e) {
     error.value = apiError(e)
   } finally {
     uploading.value = false
     uploadName.value = ''
-    try {
-      await scanLibrary()
-    } catch (e) {
-      error.value = apiError(e)
-    }
   }
 }
 
@@ -746,15 +764,7 @@ function onDocUpdated(doc: PaperDocument) {
 
 async function reprocessDoc(doc: PaperDocument) {
   if (!space.value) return
-  let info = filesByKey.value.get(doc.key)
-  if (!info) {
-    await syncLibrary()
-    info = filesByKey.value.get(doc.key)
-  }
-  if (!info) {
-    error.value = 'File not found in /Papers. Run Scan library first.'
-    return
-  }
+  const info = filesByKey.value.get(doc.key) || docFileInfo(doc)
   try {
     skippedKeys.delete(doc.key)
     const bytes = await readDocBytes(space.value, info.path, clientService)
@@ -767,20 +777,22 @@ async function reprocessDoc(doc: PaperDocument) {
   }
 }
 
+function docFileInfo(doc: PaperDocument): DocFileInfo {
+  const keyPath = pathForKey(doc.key)
+  const path = keyPath.startsWith('/') ? keyPath : `${PAPERS_FOLDER}/${doc.filename}`
+  return {
+    key: doc.key,
+    path,
+    name: doc.filename,
+    size: doc.size_bytes,
+    mtime: doc.mtime,
+    mime: doc.mime || mimeForFilename(doc.filename)
+  }
+}
+
 async function openViewer(doc: PaperDocument) {
   if (!space.value) return
-  let info = filesByKey.value.get(doc.key)
-  if (!info) {
-    try {
-      await syncLibrary()
-    } catch {
-    }
-    info = filesByKey.value.get(doc.key)
-  }
-  if (!info) {
-    error.value = 'File not found in /Papers. Run Scan library first.'
-    return
-  }
+  const info = filesByKey.value.get(doc.key) || docFileInfo(doc)
   if (viewer.url) URL.revokeObjectURL(viewer.url)
   viewer.open = true
   viewer.doc = doc
