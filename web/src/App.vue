@@ -144,7 +144,7 @@
 
             <div v-if="viewMode === 'grid'" class="pp-grid">
               <article
-                v-for="doc in visibleDocs"
+                v-for="doc in pagedDocs"
                 :key="doc.id"
                 class="pp-card"
                 :class="{ selected: selectedId === doc.id }"
@@ -176,7 +176,7 @@
 
             <div v-else class="pp-list">
               <article
-                v-for="doc in visibleDocs"
+                v-for="doc in pagedDocs"
                 :key="doc.id"
                 class="pp-row"
                 :class="{ selected: selectedId === doc.id }"
@@ -206,6 +206,12 @@
                   <span class="pp-row-size">{{ friendlySize(doc.size_bytes) }}</span>
                 </div>
               </article>
+            </div>
+
+            <div v-if="totalPages > 1" class="pp-pagination">
+              <button class="pp-btn" :disabled="page === 1" @click="page--">Previous</button>
+              <span>Page {{ page }} / {{ totalPages }} · {{ visibleDocs.length }} documents</span>
+              <button class="pp-btn" :disabled="page === totalPages" @click="page++">Next</button>
             </div>
           </template>
         </div>
@@ -284,6 +290,8 @@ const sortMode = ref('recent')
 const viewMode = ref<'grid' | 'list'>('grid')
 const shelf = ref<'all' | 'processing' | 'failed'>('all')
 const filters = reactive<Record<FacetKey, string>>({ type: '', correspondent: '', tag: '', year: '' })
+const PAGE_SIZE = 60
+const page = ref(1)
 const openGroups = reactive<Record<FacetKey, boolean>>({ type: false, correspondent: false, tag: false, year: false })
 const sidebarOpen = ref(false)
 const sidebarWidth = ref(readSidebarWidth())
@@ -385,6 +393,32 @@ const viewHeading = computed(() => {
   if (shelf.value === 'failed') return 'OCR failed'
   return 'All documents'
 })
+
+const totalPages = computed(() => Math.max(1, Math.ceil(visibleDocs.value.length / PAGE_SIZE)))
+const pagedDocs = computed(() => {
+  const current = Math.min(page.value, totalPages.value)
+  const start = (current - 1) * PAGE_SIZE
+  return visibleDocs.value.slice(start, start + PAGE_SIZE)
+})
+
+watch(totalPages, (count) => {
+  if (page.value > count) page.value = count
+})
+
+watch(
+  () => [query.value, sortMode.value, shelf.value, filters.type, filters.correspondent, filters.tag, filters.year],
+  () => {
+    page.value = 1
+  }
+)
+
+watch(
+  pagedDocs,
+  (docs) => {
+    for (const doc of docs) void loadThumb(doc)
+  },
+  { immediate: true }
+)
 
 function displayTitle(doc: PaperDocument): string {
   if (doc.title?.trim()) return doc.title.trim()
@@ -514,7 +548,6 @@ async function loadThumb(doc: PaperDocument) {
 
 function adoptDocs(next: PaperDocument[]) {
   allDocs.value = next
-  for (const doc of next) void loadThumb(doc)
   const ids = new Set(next.map((d) => d.id))
   for (const [id, url] of Object.entries(thumbUrls.value)) {
     if (!ids.has(Number(id))) {
@@ -589,6 +622,8 @@ async function refreshAll() {
   loading.value = true
   error.value = ''
   try {
+    await reloadDocuments()
+    if (allDocs.value.length) loading.value = false
     await syncLibrary()
     if (query.value.trim()) await runSearch()
     loading.value = false
@@ -711,7 +746,14 @@ async function reprocessDoc(doc: PaperDocument) {
 
 async function openViewer(doc: PaperDocument) {
   if (!space.value) return
-  const info = filesByKey.value.get(doc.key)
+  let info = filesByKey.value.get(doc.key)
+  if (!info) {
+    try {
+      await syncLibrary()
+    } catch {
+    }
+    info = filesByKey.value.get(doc.key)
+  }
   if (!info) {
     error.value = 'File not found in /Papers. Run Scan library first.'
     return
