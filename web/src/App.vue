@@ -292,6 +292,9 @@ const shelf = ref<'all' | 'processing' | 'failed'>('all')
 const filters = reactive<Record<FacetKey, string>>({ type: '', correspondent: '', tag: '', year: '' })
 const PAGE_SIZE = 24
 const INITIAL_SCAN_KEY = 'papers.initialScanDone'
+const LAST_SCAN_KEY = 'papers.lastScanAt'
+const SCAN_INTERVAL_MS = 24 * 60 * 60 * 1000
+let scanRunning = false
 const page = ref(1)
 const openGroups = reactive<Record<FacetKey, boolean>>({ type: false, correspondent: false, tag: false, year: false })
 const sidebarOpen = ref(false)
@@ -631,10 +634,14 @@ async function refreshAll() {
   error.value = ''
   try {
     const loaded = await reloadDocuments(true)
-    if (loaded && !allDocs.value.length && !initialScanDone()) await syncLibrary()
+    if (loaded && !allDocs.value.length && !initialScanDone()) {
+      await syncLibrary()
+      markScanDone()
+    }
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
+    if (dailyScanDue()) void runDailyScan()
   } catch (e) {
     loading.value = false
     error.value = apiError(e)
@@ -647,13 +654,49 @@ async function scanLibrary() {
   error.value = ''
   try {
     await syncLibrary()
-    localStorage.setItem(INITIAL_SCAN_KEY, '1')
+    markScanDone()
     if (query.value.trim()) await runSearch()
     loading.value = false
     void tick()
   } catch (e) {
     loading.value = false
     error.value = apiError(e)
+  }
+}
+
+function markScanDone(): void {
+  try {
+    localStorage.setItem(INITIAL_SCAN_KEY, '1')
+    localStorage.setItem(LAST_SCAN_KEY, String(Date.now()))
+  } catch {
+  }
+}
+
+function dailyScanDue(): boolean {
+  try {
+    const raw = localStorage.getItem(LAST_SCAN_KEY)
+    if (!raw) {
+      localStorage.setItem(LAST_SCAN_KEY, String(Date.now()))
+      return false
+    }
+    const last = Number(raw)
+    return Number.isFinite(last) && Date.now() - last >= SCAN_INTERVAL_MS
+  } catch {
+    return false
+  }
+}
+
+async function runDailyScan(): Promise<void> {
+  if (scanRunning || !space.value) return
+  scanRunning = true
+  try {
+    await syncLibrary()
+    markScanDone()
+    if (query.value.trim()) await runSearch()
+    void tick()
+  } catch {
+  } finally {
+    scanRunning = false
   }
 }
 
@@ -667,6 +710,7 @@ function initialScanDone(): boolean {
 
 async function tick() {
   if (tickBusy || !space.value) return
+  if (dailyScanDue()) void runDailyScan()
   tickBusy = true
   try {
     const pending = allDocs.value.find((d) => d.ocr_status === 'pending' && !skippedKeys.has(d.key) && filesByKey.value.has(d.key))
