@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/disintegration/imaging"
 	"github.com/sangtd05/papers/internal/textnorm"
 )
 
@@ -134,11 +135,21 @@ func (e *Extractor) Process(ctx context.Context, filename, mime string, data []b
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return Result{}, err
 	}
-	text, err := e.runTesseract(ctx, path)
+	oriented, orientErr := orientImage(path, ext)
+	ocrPath := path
+	thumbData := data
+	if orientErr == nil {
+		defer os.Remove(oriented)
+		ocrPath = oriented
+		if orientedData, err := os.ReadFile(oriented); err == nil {
+			thumbData = orientedData
+		}
+	}
+	text, err := e.runTesseract(ctx, ocrPath)
 	if err != nil {
 		return Result{}, err
 	}
-	thumb, thumbMime := imageThumb(data)
+	thumb, thumbMime := imageThumb(thumbData)
 	text = cleanText(text)
 	return Result{
 		Text:          text,
@@ -230,6 +241,25 @@ func (e *Extractor) pdfThumb(ctx context.Context, dir, path string) ([]byte, str
 		}
 	}
 	return nil, ""
+}
+
+func orientImage(path, ext string) (string, error) {
+	img, err := imaging.Open(path, imaging.AutoOrientation(true))
+	if err != nil {
+		return "", err
+	}
+	out := path + ".oriented.jpg"
+	if strings.EqualFold(ext, ".png") {
+		out = path + ".oriented.png"
+		if err := imaging.Save(img, out, imaging.PNGCompressionLevel(6)); err != nil {
+			return "", err
+		}
+		return out, nil
+	}
+	if err := imaging.Save(img, out, imaging.JPEGQuality(95)); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 func (e *Extractor) runTesseract(ctx context.Context, path string) (string, error) {
