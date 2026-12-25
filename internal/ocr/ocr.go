@@ -89,7 +89,13 @@ func imageExt(filename, mime string) string {
 	return ""
 }
 
-func (e *Extractor) Process(ctx context.Context, filename, mime string, data []byte) (Result, error) {
+func (e *Extractor) Process(ctx context.Context, filename, mime string, data []byte) (res Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			res = Result{}
+			err = fmt.Errorf("ocr failed: %v", r)
+		}
+	}()
 	if len(data) == 0 {
 		return Result{}, fmt.Errorf("empty file")
 	}
