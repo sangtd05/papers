@@ -2,6 +2,8 @@
 
 Paperless-style document manager for OpenCloud. Scanned documents and PDFs stay in the `/Papers` folder of the user's personal OpenCloud space; metadata and OCR text are stored in MySQL. The OpenCloud web extension in `web/` is installed as the `papers` app.
 
+![Screenshot](picture.png)
+
 ## Features
 
 - Library sidebar with All documents, Processing and OCR failed shelves, plus collapsible Document types, Correspondents, Tags and Years filters with counts
