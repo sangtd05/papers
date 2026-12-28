@@ -51,7 +51,7 @@ func main() {
 	base := opt("PAPERS_BASE", "/papersapi")
 	db := opt("PAPERS_DB", "")
 	if db == "" {
-		log.Fatal("PAPERS_DB is required (mysql://user:***@host:3306/database)")
+		log.Fatal("PAPERS_DB is required (mysql://user:***@host:3306/database, postgres://user:***@host:5432/database or sqlite:///path/papers.db)")
 	}
 	maxPages := intOpt("PAPERS_MAX_OCR_PAGES", 25)
 	maxUploadMB := intOpt("PAPERS_MAX_UPLOAD_MB", 100)

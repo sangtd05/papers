@@ -22,25 +22,21 @@ var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 type Multi struct {
 	raw    *sql.DB
+	kind   dialectKind
 	mu     sync.Mutex
 	stores map[string]*Store
 }
 
 func NewMulti(connStr string) (*Multi, error) {
-	raw, err := OpenRaw(connStr)
+	raw, kind, err := OpenRaw(connStr)
 	if err != nil {
 		return nil, err
 	}
-	_, err = raw.Exec(`create table if not exists papers_users (
-		user_key varchar(191) not null primary key,
-		prefix varchar(64) not null unique,
-		created_at datetime(6) not null
-	) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci`)
-	if err != nil {
+	if _, err := raw.Exec(userRegistryDDL(kind)); err != nil {
 		raw.Close()
 		return nil, err
 	}
-	return &Multi{raw: raw, stores: make(map[string]*Store)}, nil
+	return &Multi{raw: raw, kind: kind, stores: make(map[string]*Store)}, nil
 }
 
 func (m *Multi) ForUser(userKey string) (*Store, error) {
@@ -55,16 +51,13 @@ func (m *Multi) ForUser(userKey string) (*Store, error) {
 	}
 	sum := sha256.Sum256([]byte(key))
 	prefix := "u_" + hex.EncodeToString(sum[:8]) + "_"
-	if _, err := m.raw.Exec(
-		`insert ignore into papers_users (user_key, prefix, created_at) values (?, ?, utc_timestamp(6))`,
-		key, prefix,
-	); err != nil {
+	if _, err := newPrefixDB(m.raw, "", m.kind).Exec(insertUserSQL(m.kind), key, prefix); err != nil {
 		return nil, err
 	}
-	if err := EnsureUserSchema(m.raw, prefix); err != nil {
+	if err := EnsureUserSchema(m.kind, m.raw, prefix); err != nil {
 		return nil, err
 	}
-	s := &Store{db: newPrefixDB(m.raw, prefix)}
+	s := &Store{db: newPrefixDB(m.raw, prefix, m.kind), kind: m.kind}
 	m.stores[key] = s
 	return s, nil
 }
@@ -74,8 +67,9 @@ func (m *Multi) Close() error {
 }
 
 type Store struct {
-	db *prefixDB
-	mu sync.Mutex
+	db   *prefixDB
+	kind dialectKind
+	mu   sync.Mutex
 }
 
 type Document struct {
@@ -140,11 +134,13 @@ type DocumentUpdate struct {
 	OCRText       string
 }
 
-const metaCols = `d.id, d.doc_key, d.filename, d.mime, d.size_bytes, d.mtime, d.title, d.doc_type,
-	d.correspondent, d.doc_date, d.tags, d.notes, d.ocr_status, d.ocr_error, d.ocr_pages, d.ocr_chars,
-	case when d.thumb is not null and length(d.thumb) > 0 then 1 else 0 end,
-	coalesce(left(d.ocr_text, 600), ''), cast(unix_timestamp(d.created_at) as signed), cast(unix_timestamp(d.updated_at) as signed),
-	coalesce(cast(unix_timestamp(d.processed_at) as signed), 0)`
+func metaCols(kind dialectKind) string {
+	return `d.id, d.doc_key, d.filename, d.mime, d.size_bytes, d.mtime, d.title, d.doc_type,
+d.correspondent, d.doc_date, d.tags, d.notes, d.ocr_status, d.ocr_error, d.ocr_pages, d.ocr_chars,
+` + kind.thumbHasExpr("d.thumb") + `,
+coalesce(substr(d.ocr_text, 1, 600), ''), ` + kind.epochExpr("d.created_at") + `, ` + kind.epochExpr("d.updated_at") + `,
+coalesce(` + kind.epochExpr("d.processed_at") + `, 0)`
+}
 
 func clip(s string, max int) string {
 	if utf8.RuneCountInString(s) <= max {
@@ -260,7 +256,7 @@ func scanFull(scanner interface{ Scan(...any) error }) (Document, error) {
 
 func (s *Store) ListDocs(query string) ([]Document, error) {
 	terms := strings.Fields(textnorm.Normalize(query))
-	sqlq := `select ` + metaCols + ` from documents d`
+	sqlq := `select ` + metaCols(s.kind) + ` from documents d`
 	args := []any{}
 	if len(terms) > 0 {
 		conds := make([]string, 0, len(terms))
@@ -289,7 +285,7 @@ func (s *Store) ListDocs(query string) ([]Document, error) {
 }
 
 func (s *Store) GetDoc(id int64) (Document, error) {
-	d, err := scanFull(s.db.QueryRow(`select `+metaCols+`, coalesce(d.ocr_text, '') from documents d where d.id = ?`, id))
+	d, err := scanFull(s.db.QueryRow(`select `+metaCols(s.kind)+`, coalesce(d.ocr_text, '') from documents d where d.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -300,9 +296,9 @@ func (s *Store) GetDocByKey(key string, full bool) (Document, error) {
 	var d Document
 	var err error
 	if full {
-		d, err = scanFull(s.db.QueryRow(`select `+metaCols+`, coalesce(d.ocr_text, '') from documents d where d.doc_key = ?`, key))
+		d, err = scanFull(s.db.QueryRow(`select `+metaCols(s.kind)+`, coalesce(d.ocr_text, '') from documents d where d.doc_key = ?`, key))
 	} else {
-		d, err = scanMeta(s.db.QueryRow(`select `+metaCols+` from documents d where d.doc_key = ?`, key))
+		d, err = scanMeta(s.db.QueryRow(`select `+metaCols(s.kind)+` from documents d where d.doc_key = ?`, key))
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
@@ -323,18 +319,20 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 		return nil, err
 	}
 	type state struct {
-		size  int64
-		mtime int64
+		size     int64
+		mtime    int64
+		filename string
+		noSearch int
 	}
 	existing := map[string]state{}
-	rows, err := tx.Query(`select doc_key, size_bytes, mtime from documents`)
+	rows, err := tx.Query(`select doc_key, size_bytes, mtime, filename, case when search_text is null then 1 else 0 end from documents`)
 	if err != nil {
 		return fail(err)
 	}
 	for rows.Next() {
 		var k string
 		var st state
-		if err := rows.Scan(&k, &st.size, &st.mtime); err != nil {
+		if err := rows.Scan(&k, &st.size, &st.mtime, &st.filename, &st.noSearch); err != nil {
 			rows.Close()
 			return fail(err)
 		}
@@ -359,10 +357,12 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 		old, exists := existing[key]
 		changed := !exists || old.size != in.Size || old.mtime != in.Mtime
 		if !exists {
+			title := titleFromFilename(filename)
+			search := buildSearchText(DocumentUpdate{Title: title, Filename: filename})
 			_, err = tx.Exec(
-				`insert into documents (doc_key, filename, mime, size_bytes, mtime, title, tags, ocr_status, created_at, updated_at)
-				 values (?, ?, ?, ?, ?, ?, '[]', 'pending', utc_timestamp(6), utc_timestamp(6))`,
-				key, filename, mime, in.Size, in.Mtime, titleFromFilename(filename),
+				`insert into documents (doc_key, filename, mime, size_bytes, mtime, title, tags, ocr_status, search_text, created_at, updated_at)
+				 values (?, ?, ?, ?, ?, ?, '[]', 'pending', ?, utc_timestamp(6), utc_timestamp(6))`,
+				key, filename, mime, in.Size, in.Mtime, title, search,
 			)
 		} else if changed {
 			_, err = tx.Exec(
@@ -371,8 +371,14 @@ func (s *Store) SyncDocs(inputs []DocInput) ([]Document, error) {
 				 processed_at=null, updated_at=utc_timestamp(6) where doc_key=?`,
 				filename, mime, in.Size, in.Mtime, key,
 			)
+			if err == nil {
+				err = refreshSearchTx(tx, key)
+			}
 		} else {
 			_, err = tx.Exec(`update documents set filename=?, mime=? where doc_key=?`, filename, mime, key)
+			if err == nil && (old.filename != filename || old.noSearch != 0) {
+				err = refreshSearchTx(tx, key)
+			}
 		}
 		if err != nil {
 			return fail(err)
@@ -517,18 +523,22 @@ func (s *Store) SetOCRResult(key string, upd OCRUpdate) error {
 	if !hasThumb {
 		thumbMime = ""
 	}
-	res, err := tx.Exec(
-		`update documents set ocr_text=?, ocr_norm=?, ocr_pages=?, ocr_chars=?, ocr_status='done', ocr_error='',
+	sets := []string{
+		`ocr_text=?, ocr_norm=?, ocr_pages=?, ocr_chars=?, ocr_status='done', ocr_error='',
 		 processed_at=utc_timestamp(6), updated_at=utc_timestamp(6),
 		 doc_type=case when doc_type='' then ? else doc_type end,
-		 doc_date=case when doc_date='' then ? else doc_date end,
-		 thumb=case when ? then ? else thumb end,
-		 thumb_mime=case when ? then ? else thumb_mime end
-		 where doc_key=?`,
+		 doc_date=case when doc_date='' then ? else doc_date end`,
+	}
+	args := []any{
 		text, textnorm.Normalize(text), upd.Pages, utf8.RuneCountInString(text),
 		clip(strings.TrimSpace(upd.SuggestedType), 128), clip(strings.TrimSpace(upd.SuggestedDate), 32),
-		hasThumb, upd.Thumb, hasThumb, thumbMime, key,
-	)
+	}
+	if hasThumb {
+		sets = append(sets, `thumb=?, thumb_mime=?`)
+		args = append(args, upd.Thumb, thumbMime)
+	}
+	args = append(args, key)
+	res, err := tx.Exec(`update documents set `+strings.Join(sets, ", ")+` where doc_key=?`, args...)
 	if err != nil {
 		return fail(err)
 	}

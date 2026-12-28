@@ -1,6 +1,6 @@
 # Papers
 
-Paperless-style document manager for OpenCloud. Scanned documents and PDFs stay in the `/Papers` folder of the user's personal OpenCloud space; metadata and OCR text are stored in MySQL. The OpenCloud web extension in `web/` is installed as the `papers` app.
+Paperless-style document manager for OpenCloud. Scanned documents and PDFs stay in the `/Papers` folder of the user's personal OpenCloud space; metadata and OCR text are stored in MySQL, PostgreSQL or SQLite. The OpenCloud web extension in `web/` is installed as the `papers` app.
 
 ![Screenshot](picture.png)
 
@@ -16,12 +16,18 @@ Paperless-style document manager for OpenCloud. Scanned documents and PDFs stay 
 ## Architecture
 
 - `cmd/papers`, `internal/server` — Go HTTP backend, authenticated by OpenCloud's proxy via `X-Remote-User`
-- `internal/store` — MySQL storage with per-user prefixed tables (`u_<hash>_documents`, registry `papers_users`)
+- `internal/store` — MySQL, PostgreSQL and SQLite storage with per-user prefixed tables (`u_<hash>_documents`, registry `papers_users`)
 - `internal/ocr` — poppler + Tesseract extraction, thumbnails and metadata suggestions
 - `web/` — Vue 3 extension for OpenCloud
 - `deploy/Dockerfile` — multi-stage Go image with poppler-utils and Tesseract language data
 
-Original files remain in OpenCloud. The frontend scans `/Papers`, syncs the file list to the backend, then sends each pending file's bytes to the OCR endpoint; the backend extracts text, creates a thumbnail and stores the result in MySQL.
+Original files remain in OpenCloud. The frontend scans `/Papers`, syncs the file list to the backend, then sends each pending file's bytes to the OCR endpoint; the backend extracts text, creates a thumbnail and stores the result in the database.
+
+The backend picks the database driver from the `PAPERS_DB` URL scheme:
+
+- `mysql://user:pass@host:3306/papers` or `mariadb://...`
+- `postgres://user:pass@host:5432/papers?sslmode=disable` or `postgresql://...`
+- `sqlite:///var/lib/papers/papers.db`, `sqlite://./papers.db` or `sqlite://:memory:`
 
 ## Environment
 
@@ -29,7 +35,7 @@ Original files remain in OpenCloud. The frontend scans `/Papers`, syncs the file
 | --- | --- | --- |
 | `PAPERS_ADDR` | `0.0.0.0:8098` | Listen address |
 | `PAPERS_BASE` | `/papersapi` | URL prefix for the backend API |
-| `PAPERS_DB` | required | MySQL URL, `mysql://user:***@host:3306/papers` |
+| `PAPERS_DB` | required | Database URL, `mysql://user:***@host:3306/papers`, `postgres://user:***@host:5432/papers` or `sqlite:///path/papers.db` |
 | `PAPERS_TESSERACT` | `tesseract` | Tesseract executable |
 | `PAPERS_OCR_LANG` | `vie+eng` | Tesseract language list |
 | `PAPERS_MAX_OCR_PAGES` | `25` | Maximum PDF pages OCR'd per document |

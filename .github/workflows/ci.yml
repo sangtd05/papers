@@ -18,6 +18,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: CGO_ENABLED=0 go build ./cmd/papers
+      - run: go test ./...
 
   web:
     runs-on: ubuntu-latest
