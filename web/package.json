@@ -23,5 +23,6 @@
   "dependencies": {
     "@fontsource/alfa-slab-one": "^5.3.1",
     "@fontsource/fira-sans": "^5.3.1"
-  }
+  },
+  "license": "Apache-2.0"
 }

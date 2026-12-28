@@ -78,3 +78,7 @@ cd web && pnpm install && pnpm check:types && pnpm build
 Push a `v*` tag. GitHub Actions builds Linux amd64/arm64 binaries, the `papers-web-<tag>.zip` extension bundle and the multi-arch image `ghcr.io/sangtd05/papers:<tag>` plus `:latest`.
 
 The Docker image needs `tesseract-ocr`, `tesseract-ocr-eng`, `tesseract-ocr-vie` and `poppler-utils`; these are installed in `deploy/Dockerfile`.
+
+## License
+
+Apache-2.0. See `LICENSE`.
