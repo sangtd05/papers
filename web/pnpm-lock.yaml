@@ -17,8 +17,8 @@ importers:
   .:
     dependencies:
       '@fontsource/alfa-slab-one':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.1
+        version: 6.0.1
       '@fontsource/fira-sans':
         specifier: ^5.3.1
         version: 5.3.1
@@ -147,8 +147,8 @@ packages:
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
 
-  '@fontsource/alfa-slab-one@5.3.1':
-    resolution: {integrity: sha512-AlL+zOtjrykuaWlHPSFcyS3ULHhqc4FzoQCCfz/DqJ7gM9VzgGK16jt3jT8aG48nggLgyg+Ve71jXeQjWxdkdg==}
+  '@fontsource/alfa-slab-one@6.0.1':
+    resolution: {integrity: sha512-zstjk5c2QGRXI/K27pap0O4bD4omGAUsz9huCYdAnbuMK8HsEndMRcvffHPiVSDwzk3FFXthbaetL8/5LxMUiw==}
 
   '@fontsource/fira-sans@5.3.1':
     resolution: {integrity: sha512-sBUso9lfQLENKKZXRPOesCtp7t/JmiivYGGI0lmK2s4eVneQxD1gkDcu8MoU39ovpJilcfU0VYraKLBMa2MHZA==}
@@ -2026,7 +2026,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.13': {}
 
-  '@fontsource/alfa-slab-one@5.3.1': {}
+  '@fontsource/alfa-slab-one@6.0.1': {}
 
   '@fontsource/fira-sans@5.3.1': {}
 
