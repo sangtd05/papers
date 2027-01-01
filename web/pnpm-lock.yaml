@@ -20,8 +20,8 @@ importers:
         specifier: ^5.3.1
         version: 5.3.1
       '@fontsource/fira-sans':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.1
+        version: 6.0.1
     devDependencies:
       '@opencloud-eu/extension-sdk':
         specifier: ^9.0.0
@@ -150,8 +150,8 @@ packages:
   '@fontsource/alfa-slab-one@5.3.1':
     resolution: {integrity: sha512-AlL+zOtjrykuaWlHPSFcyS3ULHhqc4FzoQCCfz/DqJ7gM9VzgGK16jt3jT8aG48nggLgyg+Ve71jXeQjWxdkdg==}
 
-  '@fontsource/fira-sans@5.3.1':
-    resolution: {integrity: sha512-sBUso9lfQLENKKZXRPOesCtp7t/JmiivYGGI0lmK2s4eVneQxD1gkDcu8MoU39ovpJilcfU0VYraKLBMa2MHZA==}
+  '@fontsource/fira-sans@6.0.1':
+    resolution: {integrity: sha512-HVo60cF+qqGHPkOq4qKsRaDlg0Glg7YTQVLmZd9s75qZiOQjArf/BdOrt/Er7q1ZPlAGXsTKFXNV4NAzVCGgdQ==}
 
   '@hocuspocus/common@4.11.0':
     resolution: {integrity: sha512-4EsNF/YR3LUgkKMM1EmLxnfg6HfOB7FFornYAQ2Yk6VYUiUSs5/+ee17eW2qfvaTN6nEbITDqJTlE8OThdjRiQ==}
@@ -2028,7 +2028,7 @@ snapshots:
 
   '@fontsource/alfa-slab-one@5.3.1': {}
 
-  '@fontsource/fira-sans@5.3.1': {}
+  '@fontsource/fira-sans@6.0.1': {}
 
   '@hocuspocus/common@4.11.0':
     dependencies:
